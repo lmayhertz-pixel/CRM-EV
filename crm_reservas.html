@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agenda de Reservaciónes</title>
+<style>
+:root{--bg:#f3f5f9;--card:#fff;--txt:#182033;--mut:#667089;--line:#e3e7ef;--nav:#111a2e;--pri:#2457d6;--ok:#13794a;--okbg:#def5e8;--pen:#8a5a00;--penbg:#fdf0cc;--no:#b3261e;--nobg:#fde4e2}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+nav{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:4px;overflow-x:auto;background:var(--nav);color:#fff;padding:10px 26px}
+nav h1{font-size:16px;margin:0 24px 0 0;white-space:nowrap}
+nav button{flex:none;background:none;border:0;color:#c5cde0;padding:9px 14px;border-radius:8px;font:inherit;cursor:pointer;white-space:nowrap}
+nav button.on{background:var(--pri);color:#fff;font-weight:600}
+main{padding:22px 26px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+h2{margin:0;font-size:22px}
+.mut{color:var(--mut)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}
+.kpi,.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.kpi b{display:block;font-size:28px;font-variant-numeric:tabular-nums}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+input,select,textarea{font:inherit;padding:8px 10px;border:1px solid #cdd3e0;border-radius:8px;background:#fff;color:var(--txt)}
+.btn{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid #cdd3e0;background:#fff;color:var(--txt);cursor:pointer}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:#fff}
+.btn.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+.btn.no{background:var(--no);border-color:var(--no);color:#fff}
+.btn.sm{padding:4px 10px;font-size:13px}
+.tabla{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:auto}
+table{border-collapse:collapse;width:100%}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap}
+.Confirmada{background:var(--okbg);color:var(--ok)}.Pendiente{background:var(--penbg);color:var(--pen)}.Cancelada{background:var(--nobg);color:var(--no)}
+.acc{display:flex;gap:6px;flex-wrap:wrap;min-width:150px}
+.aviso{padding:10px 14px;border-radius:10px;background:var(--penbg);color:var(--pen);margin-bottom:12px}
+.aviso.err{background:var(--nobg);color:var(--no)}
+.login{max-width:340px;margin:40px auto}
+.login input,.campo input,.campo select,.campo textarea{width:100%;margin-top:4px}
+.campo{display:block;margin-bottom:10px;font-weight:600;font-size:13px}
+dialog{border:0;border-radius:14px;padding:22px;width:min(460px,94vw);box-shadow:0 20px 60px #0004}
+dialog::backdrop{background:#111a2e99}
+.vacio{padding:36px;text-align:center;color:var(--mut)}
+#toast{position:fixed;right:20px;bottom:20px;background:var(--nav);color:#fff;padding:12px 18px;border-radius:10px;display:none;max-width:360px;z-index:9}
+@media(max-width:760px){nav{padding:8px}nav h1{display:none}main{padding:14px}}
+</style>
+</head>
+<body>
+<nav>
+  <h1>Agenda de Reservaciónes</h1>
+  <button data-v="reservas">📅 Reservas de hoy</button>
+  <button data-v="historico">🧾 Histórico</button>
+  <button data-v="admin">🔒 Admin</button>
+  <button data-v="config">⚙️ Configuración</button>
+</nav>
+<main>
+  <header>
+    <div><h2 id="titulo"></h2><div class="mut" id="reloj"></div></div>
+    <div class="bar" style="margin:0">
+      <span class="mut" id="sync"></span>
+      <button class="btn" id="refrescar">↻ Actualizar</button>
+      <button class="btn" id="salir" hidden></button>
+    </div>
+  </header>
+  <div id="avisos"></div>
+  <section id="vista"></section>
+</main>
+<dialog id="dlg"></dialog>
+<div id="toast"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+/* ====== CONFIGURACIÓN ====== */
+// Pega aquí la URL de tu script de Google (termina en /exec) para que todas las computadoras compartan los datos.
+const API_URL = 'https://script.google.com/macros/s/AKfycbyB860Cmazw-Fl4x_OCVjWfyRBxYcJZwYkzPO3U5B6N-hJyA_xVnqVhWR_HsOD-vbM/exec';
+const HOJA_PUBLICADA = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSNItctqCrYULsbt30yNhxSntg3zLRy4AbutgUblsV0jB84U7dWSkLsb-modEwxnDEUkAlpFgo9oTmt/pub?output=xlsx';
+</script>
+<script>
+/* ===== Lógica de negocio (idéntica en la página y en el script de Google) ===== */
+var ESTADOS = ['Pendiente', 'Confirmada', 'Cancelada'];
+
+function norm(s) {
+  return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/[^a-z0-9# ]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+var COLUMNAS = {
+  marca: function (h) { return h.indexOf('marca temporal') > -1 || h === 'timestamp'; },
+  ejecutivo: function (h) { return h.indexOf('ejecutivo') > -1; },
+  tipo: function (h) { return h.indexOf('tipo de reserva') > -1; },
+  fecha: function (h) { return h.indexOf('fecha') > -1 && h.indexOf('recolec') > -1; },
+  hora: function (h) { return h.indexOf('hora') > -1 && h.indexOf('recolec') > -1; },
+  retorno: function (h) { return h.indexOf('fecha') > -1 && h.indexOf('retorno') > -1; },
+  unidad: function (h) { return h.indexOf('unidad') > -1 || h.indexOf('categoria') > -1; },
+  cliente: function (h) { return h.indexOf('nombre') > -1 && /\b(cte|cliente)\b/.test(h) && h.indexOf('comentario') < 0; },
+  tarifa: function (h) { return h.indexOf('tarifa') > -1; },
+  cobertura: function (h) { return h.indexOf('proteccion') > -1 || h.indexOf('cobertura') > -1; },
+  comentarios: function (h) { return h.indexOf('comentario') > -1; },
+  autoriza: function (h) { return h.indexOf('autoriz') === 0; },
+  economico: function (h) { return h.indexOf('economico') === 0; },
+  estado: function (h) { return h.indexOf('estado') === 0; },
+  contrato: function (h) { return h.indexOf('contrato') === 0; },
+  atendio: function (h) { return h.indexOf('atendio') === 0; }
+};
+function mapaColumnas(encabezados) {
+  var m = {};
+  encabezados.forEach(function (e, i) {
+    var h = norm(e);
+    for (var k in COLUMNAS) if (!(k in m) && h && COLUMNAS[k](h)) { m[k] = i; break; }
+  });
+  return m;
+}
+function esHojaReservas(encabezados) {
+  var m = mapaColumnas(encabezados || []);
+  return 'fecha' in m && 'cliente' in m;
+}
+function dos(n) { return (n < 10 ? '0' : '') + n; }
+/* Acepta número serial de Excel, 'aaaa-mm-dd' o 'dd/mm/aaaa' */
+function aFecha(v) {
+  if (v === '' || v == null) return '';
+  if (typeof v === 'number') {
+    var d = new Date(Math.round((Math.floor(v) - 25569) * 86400000));
+    return d.getUTCFullYear() + '-' + dos(d.getUTCMonth() + 1) + '-' + dos(d.getUTCDate());
+  }
+  var s = String(v).trim(), a = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (a) return a[1] + '-' + dos(+a[2]) + '-' + dos(+a[3]);
+  var b = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+  if (b) return (b[3].length === 2 ? '20' + b[3] : b[3]) + '-' + dos(+b[2]) + '-' + dos(+b[1]);
+  return '';
+}
+function aHora(v) {
+  if (v === '' || v == null) return '';
+  if (typeof v === 'number') {
+    var min = Math.round((v % 1) * 1440);
+    return dos(Math.floor(min / 60) % 24) + ':' + dos(min % 60);
+  }
+  var s = String(v).toLowerCase(), m = s.match(/(\d{1,2}):(\d{2})/);
+  if (!m) return String(v);
+  var h = +m[1];
+  if (/p\.?\s*m/.test(s) && h < 12) h += 12;
+  if (/a\.?\s*m/.test(s) && h === 12) h = 0;
+  return dos(h) + ':' + m[2];
+}
+function diasEntre(a, b) {
+  if (!a || !b) return '';
+  return Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);
+}
+function leerReservas(filas, estados) {
+  if (!filas.length) return [];
+  var m = mapaColumnas(filas[0]), vistos = {}, salida = [];
+  filas.slice(1).forEach(function (f) {
+    function g(k) { return k in m && f[m[k]] != null ? f[m[k]] : ''; }
+    function t(k) { return String(g(k)).trim(); }
+    if (!t('cliente') && !g('fecha')) return;
+    var r = {
+      fecha: aFecha(g('fecha')), hora: aHora(g('hora')), retorno: aFecha(g('retorno')),
+      ejecutivo: t('ejecutivo'), cliente: t('cliente'), tipo: t('tipo'), unidad: t('unidad'),
+      tarifa: t('tarifa'), cobertura: t('cobertura'), comentarios: t('comentarios')
+    };
+    r.dias = diasEntre(r.fecha, r.retorno);
+    var id = t('marca') ? ['M', t('marca'), r.cliente] : ['D', r.fecha, r.hora, r.cliente, r.ejecutivo, r.tipo];
+    id = id.join('|');
+    vistos[id] = (vistos[id] || 0) + 1;
+    r.id = vistos[id] > 1 ? id + '|' + vistos[id] : id;
+    var e = estados[r.id] || {};
+    var base = ESTADOS.filter(function (x) { return norm(x) === norm(g('estado')); })[0] || 'Pendiente';
+    r.estado = e.estado || base;
+    r.economico = e.economico != null ? e.economico : t('economico');
+    r.contrato = e.contrato != null ? e.contrato : t('contrato');
+    r.atendio = e.atendio != null ? e.atendio : t('atendio');
+    r.autorizo = e.autorizo != null ? e.autorizo : t('autoriza');
+    salida.push(r);
+  });
+  return salida.sort(function (a, b) { return (a.fecha + a.hora).localeCompare(b.fecha + b.hora); });
+}
+
+function limpio(v, max) { return String(v == null ? '' : v).trim().slice(0, max || 200); }
+
+function atender(env, req) {
+  function fallo(msg) { return { ok: false, error: msg }; }
+  var usuarios = env.getUsuarios();
+  if (!usuarios.length) {
+    usuarios = [{ usuario: 'admin', hash: env.hash('admin|admin') }];
+    env.setUsuarios(usuarios);
+  }
+  function anotar(d) {
+    env.agregarHistorial(Object.assign({ fechaHora: env.ahora(), usuario: '', seccion: '', accion: '', cliente: '',
+      fechaReserva: '', unidad: '', economico: '', estadoAnterior: '', estadoNuevo: '', contrato: '',
+      atendio: '', autorizo: '', detalle: '' }, d));
+  }
+  function buscar(id) {
+    return leerReservas(env.filas(), env.getEstados()).filter(function (r) { return r.id === id; })[0];
+  }
+  function guardar(r, seccion, accion, usuario, antes, detalle) {
+    env.setEstado(r.id, { estado: r.estado, economico: r.economico, contrato: r.contrato,
+      atendio: r.atendio, autorizo: r.autorizo });
+    anotar({ usuario: usuario, seccion: seccion, accion: accion, cliente: r.cliente, fechaReserva: r.fecha,
+      unidad: r.unidad, economico: r.economico, estadoAnterior: antes, estadoNuevo: r.estado,
+      contrato: r.contrato, atendio: r.atendio, autorizo: r.autorizo, detalle: detalle });
+  }
+
+  /* --- Acciones abiertas --- */
+  if (req.accion === 'hoy') {
+    var todas = leerReservas(env.filas(), env.getEstados()), hoy = env.hoy(), mes = hoy.slice(0, 7);
+    return { ok: true, hoy: hoy,
+      reservas: todas.filter(function (r) { return r.fecha === hoy; }),
+      totalMes: todas.filter(function (r) { return r.fecha.slice(0, 7) === mes && r.estado !== 'Cancelada'; }).length };
+  }
+  if (req.accion === 'historial') return { ok: true, historial: env.getHistorial() };
+  if (req.accion === 'atender') {
+    var r = buscar(req.id);
+    if (!r) return fallo('No se encontró la reserva. Actualiza la página.');
+    if (r.fecha !== env.hoy()) return fallo('En Reservas solo se editan las reservas de hoy.');
+    if (r.estado === 'Cancelada') return fallo('La reserva está cancelada.');
+    var quien = limpio(req.atendio, 60);
+    if (!quien) return fallo('Escribe quién atendió al cliente.');
+    r.atendio = quien; r.contrato = limpio(req.contrato, 40); r.economico = limpio(req.economico, 40);
+    guardar(r, 'Reservas', 'Atención al cliente', quien, r.estado, limpio(req.nota, 300));
+    return { ok: true };
+  }
+  if (req.accion === 'login') {
+    var u = limpio(req.usuario, 40).toLowerCase();
+    if (env.bloqueado(u)) return fallo('Demasiados intentos. Espera 5 minutos.');
+    var ok = usuarios.some(function (x) { return x.usuario === u && x.hash === env.hash(u + '|' + req.clave); });
+    if (!ok) { env.falloLogin(u); return fallo('Usuario o contraseña incorrectos.'); }
+    return { ok: true, token: env.nuevoToken(u), usuario: u,
+      claveInicial: usuarios.some(function (x) { return x.usuario === 'admin' && x.hash === env.hash('admin|admin'); }) };
+  }
+
+  /* --- Acciones con usuario y contraseña --- */
+  var sesion = env.usuarioDeToken(req.token);
+  if (!sesion || !usuarios.some(function (x) { return x.usuario === sesion; }))
+    return { ok: false, sesion: false, error: 'Tu sesión terminó. Vuelve a entrar.' };
+
+  if (req.accion === 'todas') return { ok: true, hoy: env.hoy(), reservas: leerReservas(env.filas(), env.getEstados()) };
+  if (req.accion === 'cambiar') {
+    var x = buscar(req.id);
+    if (!x) return fallo('No se encontró la reserva. Actualiza la página.');
+    if (ESTADOS.indexOf(req.estado) < 0) return fallo('Estado no válido.');
+    var antes = x.estado;
+    x.estado = req.estado;
+    x.economico = limpio(req.economico, 40);
+    x.contrato = limpio(req.contrato, 40);
+    x.atendio = limpio(req.atendio, 60);
+    if (antes !== x.estado) x.autorizo = x.estado === 'Pendiente' ? '' : sesion;
+    var accion = antes === x.estado ? 'Edición de datos'
+      : { Confirmada: 'Aprobación', Cancelada: 'Cancelación', Pendiente: 'Regresó a pendiente' }[x.estado];
+    guardar(x, 'Admin', accion, sesion, antes, limpio(req.nota, 300));
+    return { ok: true };
+  }
+  if (req.accion === 'usuarios') return { ok: true, usuarios: usuarios.map(function (y) { return y.usuario; }) };
+  if (req.accion === 'guardarUsuario') {
+    var n = limpio(req.usuario, 40).toLowerCase(), c = String(req.clave || '');
+    if (!/^[a-z0-9._-]{3,}$/.test(n)) return fallo('Usuario: mínimo 3 caracteres, sin espacios ni acentos.');
+    if (c.length < 4) return fallo('La contraseña debe tener mínimo 4 caracteres.');
+    var existe = usuarios.some(function (y) { return y.usuario === n; });
+    env.setUsuarios(usuarios.filter(function (y) { return y.usuario !== n; }).concat([{ usuario: n, hash: env.hash(n + '|' + c) }]));
+    anotar({ usuario: sesion, seccion: 'Configuración', accion: existe ? 'Cambio de contraseña' : 'Alta de usuario', detalle: n });
+    return { ok: true };
+  }
+  if (req.accion === 'borrarUsuario') {
+    if (req.usuario === sesion) return fallo('No puedes borrar tu propio usuario.');
+    env.setUsuarios(usuarios.filter(function (y) { return y.usuario !== req.usuario; }));
+    anotar({ usuario: sesion, seccion: 'Configuración', accion: 'Baja de usuario', detalle: limpio(req.usuario, 40) });
+    return { ok: true };
+  }
+  return fallo('Acción desconocida.');
+}
+
+</script>
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const leer = (k, d) => { try { return JSON.parse(localStorage.getItem('crm_' + k)) ?? d; } catch (e) { return d; } };
+const grabar = (k, v) => { try { localStorage.setItem('crm_' + k, JSON.stringify(v)); } catch (e) { toast('El navegador no permitió guardar.'); } };
+const apiUrl = () => API_URL || leer('api', '');
+const fechaLocal = (d = new Date()) => d.getFullYear() + '-' + dos(d.getMonth() + 1) + '-' + dos(d.getDate());
+const bonita = f => f ? f.split('-').reverse().join('/') : '';
+const dinero = v => v !== '' && !isNaN(v) ? '$' + Number(v).toLocaleString('es-MX') : v;
+
+let vista = 'reservas', sesion = null, filasLocales = null, filasHora = 0, datos = [];
+let filtro = { mes: fechaLocal().slice(0, 7), estado: '', q: '', hq: '', hdesde: '', hhasta: '' };
+
+/* ---------- Modo local (sin script de Google): datos guardados solo en este navegador ---------- */
+function hashLocal(s) { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return 'l' + (h >>> 0).toString(36); }
+const tokens = {}, fallos = {};
+const entornoLocal = {
+  hoy: () => fechaLocal(),
+  ahora: () => { const d = new Date(); return fechaLocal(d) + ' ' + d.toTimeString().slice(0, 8); },
+  filas: () => filasLocales || [],
+  getEstados: () => leer('estados', {}),
+  setEstado: (id, o) => { const e = leer('estados', {}); e[id] = o; grabar('estados', e); },
+  agregarHistorial: o => { const h = leer('historial', []); h.unshift(o); grabar('historial', h); },
+  getHistorial: () => leer('historial', []),
+  getUsuarios: () => leer('usuarios', []),
+  setUsuarios: u => grabar('usuarios', u),
+  hash: hashLocal,
+  nuevoToken: u => { const t = Math.random().toString(36).slice(2); tokens[t] = u; return t; },
+  usuarioDeToken: t => tokens[t] || null,
+  bloqueado: u => (fallos[u] || []).filter(t => Date.now() - t < 300000).length >= 5,
+  falloLogin: u => (fallos[u] = fallos[u] || []).push(Date.now())
+};
+function procesarLibro(buffer) {
+  const libro = XLSX.read(buffer, { type: 'array' });
+  for (const n of libro.SheetNames) {
+    const filas = XLSX.utils.sheet_to_json(libro.Sheets[n], { header: 1, raw: true, defval: '' });
+    if (esHojaReservas(filas[0])) return filas;
+  }
+  throw new Error('El archivo no tiene una pestaña con "Fecha Recolección" y "Nombre del cte".');
+}
+async function descargarHoja(forzar) {
+  if (!forzar && filasLocales && Date.now() - filasHora < 55000) return;
+  const r = await fetch(HOJA_PUBLICADA + '&t=' + Date.now());
+  if (!r.ok) throw new Error('Google respondió ' + r.status);
+  filasLocales = procesarLibro(await r.arrayBuffer());
+  filasHora = Date.now();
+}
+
+async function api(accion, extra = {}) {
+  const req = { accion, token: sesion?.token, ...extra };
+  let res;
+  if (apiUrl()) {
+    const r = await fetch(apiUrl(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req) });
+    res = await r.json();
+  } else {
+    if (['hoy', 'todas', 'atender', 'cambiar'].includes(accion)) {
+      try { await descargarHoja(); }
+      catch (e) { if (!filasLocales) throw new Error('No pude leer el Google Sheets (' + e.message + ').'); }
+    }
+    res = atender(entornoLocal, req);
+  }
+  if (!res.ok) {
+    if (res.sesion === false) { cerrarSesion(); }
+    throw new Error(res.error);
+  }
+  return res;
+}
+
+function toast(t) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = 'none', 3500); }
+function cerrarSesion() { sesion = null; mostrar(vista); }
+
+function avisos(error) {
+  let h = '';
+  if (error) h += `<div class="aviso err">${esc(error)}${apiUrl() ? '' : ' <label class="btn sm">Cargar archivo Excel<input type="file" id="archivo" accept=".xlsx" hidden></label>'}</div>`;
+  if (!apiUrl()) h += '<div class="aviso"><b>Modo de prueba:</b> los cambios, usuarios e histórico se guardan solo en este navegador. Conecta el script de Google para compartirlos (ver Configuración).</div>';
+  if (sesion?.claveInicial) h += '<div class="aviso err">El usuario <b>admin</b> todavía usa la contraseña inicial. Cámbiala en Configuración.</div>';
+  $('#avisos').innerHTML = h;
+  const a = $('#archivo');
+  if (a) a.onchange = async () => {
+    try { filasLocales = procesarLibro(await a.files[0].arrayBuffer()); filasHora = Infinity; mostrar(vista); }
+    catch (e) { toast(e.message); }
+  };
+}
+
+const TITULOS = { reservas: 'Reservas de hoy', admin: 'Administración de reservas', historico: 'Histórico de movimientos', config: 'Configuración' };
+let turno = 0;
+async function mostrar(v) {
+  vista = v; const mio = ++turno;
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  $('#titulo').textContent = TITULOS[v];
+  $('#salir').hidden = !sesion; $('#salir').textContent = sesion ? 'Cerrar sesión (' + sesion.usuario + ')' : '';
+  avisos();
+  const cont = $('#vista');
+  if ((v === 'admin' || v === 'config') && !sesion) return pintarLogin(cont);
+  cont.innerHTML = '<div class="vacio">Cargando…</div>';
+  try {
+    const res = await api({ reservas: 'hoy', admin: 'todas', historico: 'historial', config: 'usuarios' }[v]);
+    if (mio !== turno) return;
+    ({ reservas: pintarReservas, admin: pintarAdmin, historico: pintarHistorico, config: pintarConfig })[v](cont, res);
+    $('#sync').textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
+  } catch (e) {
+    if (mio !== turno) return;
+    avisos(e.message); cont.innerHTML = '';
+  }
+}
+
+function pintarLogin(cont) {
+  cont.innerHTML = `<form class="card login"><h3 style="margin-top:0">🔒 Acceso restringido</h3>
+    <label class="campo">Usuario<input name="u" required autocomplete="username"></label>
+    <label class="campo">Contraseña<input name="c" type="password" required autocomplete="current-password"></label>
+    <button class="btn pri" style="width:100%">Entrar</button></form>`;
+  cont.querySelector('form').onsubmit = async ev => {
+    ev.preventDefault(); const f = ev.target;
+    try { sesion = await api('login', { usuario: f.u.value, clave: f.c.value }); mostrar(vista); }
+    catch (e) { toast(e.message); }
+  };
+}
+
+const kpi = (t, n) => `<div class="kpi"><span class="mut">${t}</span><b>${n}</b></div>`;
+
+function tablaReservas(lista, esAdmin) {
+  if (!lista.length) return '<div class="tabla"><div class="vacio">No hay reservas para mostrar.</div></div>';
+  return `<div class="tabla"><table><thead><tr><th>Fecha / Hora</th><th>Cliente</th><th>Reserva</th><th>Unidad</th><th>Tarifa</th><th>Estado</th><th>Contrato / Atendió</th><th></th></tr></thead><tbody>` +
+    lista.map(r => `<tr>
+      <td><b>${esc(r.hora)}</b><br><span class="mut">${bonita(r.fecha)}</span></td>
+      <td><b>${esc(r.cliente)}</b><br><span class="mut">Ejecutivo: ${esc(r.ejecutivo)}</span>${r.comentarios ? '<br><span class="mut">💬 ' + esc(r.comentarios) + '</span>' : ''}</td>
+      <td>${esc(r.tipo)}<br><span class="mut">${r.dias === '' ? '' : esc(r.dias) + ' día(s) · retorno ' + bonita(r.retorno)}</span></td>
+      <td>${esc(r.unidad)}<br><span class="mut">Económico: ${esc(r.economico) || '—'}</span></td>
+      <td>${esc(dinero(r.tarifa))}<br><span class="mut">${esc(r.cobertura)}</span></td>
+      <td><span class="tag ${r.estado}">${r.estado}</span>${r.autorizo ? '<br><span class="mut">' + (r.estado === 'Cancelada' ? 'Canceló: ' : 'Autorizó: ') + esc(r.autorizo) + '</span>' : ''}</td>
+      <td>${esc(r.contrato) || '—'}<br><span class="mut">${esc(r.atendio)}</span></td>
+      <td><div class="acc">${esAdmin
+        ? `${r.estado !== 'Confirmada' ? `<button class="btn sm ok" data-id="${esc(r.id)}" data-a="Confirmada">Aprobar</button>` : ''}
+           ${r.estado !== 'Cancelada' ? `<button class="btn sm no" data-id="${esc(r.id)}" data-a="Cancelada">Cancelar</button>` : ''}
+           <button class="btn sm" data-id="${esc(r.id)}" data-a="editar">Editar</button>`
+        : r.estado !== 'Cancelada' ? `<button class="btn sm pri" data-id="${esc(r.id)}" data-a="atender">Atender</button>` : ''}</div></td></tr>`).join('') +
+    '</tbody></table></div>';
+}
+
+function enlazarAcciones(cont) {
+  cont.querySelectorAll('[data-a]').forEach(b => b.onclick = () => abrirDialogo(datos.find(r => r.id === b.dataset.id), b.dataset.a));
+}
+
+function pintarReservas(cont, res) {
+  datos = res.reservas;
+  const vivas = datos.filter(r => r.estado !== 'Cancelada');
+  cont.innerHTML = '<div class="kpis">' +
+    kpi('📅 Total reservas hoy', vivas.length) +
+    kpi('⏳ Pendientes hoy', datos.filter(r => r.estado === 'Pendiente').length) +
+    kpi('🚗 Reservas del mes', res.totalMes) +
+    kpi('⚠️ Vehículos por asignar', vivas.filter(r => !r.economico).length) +
+    '</div>' + tablaReservas(datos, false);
+  enlazarAcciones(cont);
+}
+
+function pintarAdmin(cont, res) {
+  const todas = res.reservas;
+  cont.innerHTML = `<div class="bar">
+      <input type="month" id="fmes" value="${filtro.mes}">
+      <select id="fest"><option value="">Todos los estados</option>${ESTADOS.map(e => `<option ${filtro.estado === e ? 'selected' : ''}>${e}</option>`).join('')}</select>
+      <input id="fq" placeholder="Buscar cliente, ejecutivo, unidad…" value="${esc(filtro.q)}" style="flex:1;min-width:200px">
+    </div><div id="res"></div>`;
+  const pintar = () => {
+    const delMes = todas.filter(r => r.fecha.startsWith(filtro.mes));
+    const q = norm(filtro.q);
+    datos = delMes.filter(r => (!filtro.estado || r.estado === filtro.estado) &&
+      (!q || norm([r.cliente, r.ejecutivo, r.unidad, r.economico, r.contrato, r.tipo].join(' ')).includes(q)));
+    $('#res').innerHTML = '<div class="kpis">' + kpi('Reservas del mes', delMes.length) +
+      ESTADOS.map(e => kpi(e + 's', delMes.filter(r => r.estado === e).length)).join('') + '</div>' + tablaReservas(datos, true);
+    enlazarAcciones($('#res'));
+  };
+  $('#fmes').onchange = e => { filtro.mes = e.target.value || fechaLocal().slice(0, 7); pintar(); };
+  $('#fest').onchange = e => { filtro.estado = e.target.value; pintar(); };
+  $('#fq').oninput = e => { filtro.q = e.target.value; pintar(); };
+  pintar();
+}
+
+function abrirDialogo(r, accion) {
+  const d = $('#dlg'), admin = accion !== 'atender';
+  const titulo = { atender: 'Atender cliente', Confirmada: 'Aprobar reserva', Cancelada: 'Cancelar reserva', editar: 'Editar reserva' }[accion];
+  d.innerHTML = `<form method="dialog"><h3 style="margin:0">${titulo}</h3>
+    <p class="mut">${esc(r.cliente)} · ${bonita(r.fecha)} ${esc(r.hora)} · ${esc(r.unidad)}</p>
+    <label class="campo">Económico asignado<input name="economico" value="${esc(r.economico)}" maxlength="40"></label>
+    <label class="campo">Número de contrato<input name="contrato" value="${esc(r.contrato)}" maxlength="40"></label>
+    <label class="campo">Atendió${admin ? '' : ' *'}<input name="atendio" value="${esc(r.atendio)}" maxlength="60" ${admin ? '' : 'required'}></label>
+    ${accion === 'editar' ? `<label class="campo">Estado<select name="estado">${ESTADOS.map(e => `<option ${r.estado === e ? 'selected' : ''}>${e}</option>`).join('')}</select></label>` : ''}
+    <label class="campo">${accion === 'Cancelada' ? 'Motivo de cancelación *' : 'Nota'}<textarea name="nota" rows="2" maxlength="300" ${accion === 'Cancelada' ? 'required' : ''}></textarea></label>
+    <div class="bar" style="justify-content:flex-end;margin:0"><button type="button" class="btn" id="cerrar">Volver</button>
+    <button class="btn ${accion === 'Cancelada' ? 'no' : accion === 'Confirmada' ? 'ok' : 'pri'}" id="enviar">${accion === 'Cancelada' ? 'Cancelar reserva' : accion === 'Confirmada' ? 'Aprobar' : 'Guardar'}</button></div></form>`;
+  $('#cerrar').onclick = () => d.close();
+  d.querySelector('form').onsubmit = async ev => {
+    ev.preventDefault();
+    const x = Object.fromEntries(new FormData(ev.target));
+    $('#enviar').disabled = true;
+    try {
+      await api(admin ? 'cambiar' : 'atender', { id: r.id, ...x, estado: accion === 'editar' ? x.estado : accion });
+      d.close(); toast('Guardado y registrado en el histórico.'); mostrar(vista);
+    } catch (e) { toast(e.message); if (!sesion && admin) d.close(); else $('#enviar').disabled = false; }
+  };
+  d.showModal();
+}
+
+const COLS = [['fechaHora','Fecha y hora'],['usuario','Usuario'],['seccion','Sección'],['accion','Acción'],['cliente','Cliente'],['fechaReserva','Fecha reserva'],['unidad','Unidad'],['economico','Económico'],['estadoAnterior','Estado anterior'],['estadoNuevo','Estado nuevo'],['contrato','Contrato'],['atendio','Atendió'],['autorizo','Autorizó'],['detalle','Detalle']];
+
+function pintarHistorico(cont, res) {
+  let visibles = [];
+  cont.innerHTML = `<div class="bar">
+      <input id="hq" placeholder="Buscar cliente, contrato, quién autorizó o atendió…" value="${esc(filtro.hq)}" style="flex:1;min-width:220px">
+      <label>Del <input type="date" id="hd" value="${filtro.hdesde}"></label><label>al <input type="date" id="hh" value="${filtro.hhasta}"></label>
+      <button class="btn pri" id="exportar">⬇ Descargar Excel</button></div><div id="res"></div>`;
+  const pintar = () => {
+    const q = norm(filtro.hq);
+    visibles = res.historial.filter(h => (!q || norm(COLS.map(c => h[c[0]]).join(' ')).includes(q)) &&
+      (!filtro.hdesde || h.fechaHora.slice(0, 10) >= filtro.hdesde) && (!filtro.hhasta || h.fechaHora.slice(0, 10) <= filtro.hhasta));
+    $('#res').innerHTML = !visibles.length ? '<div class="tabla"><div class="vacio">Sin movimientos.</div></div>' :
+      `<div class="tabla"><table><thead><tr><th>Cuándo</th><th>Movimiento</th><th>Cliente</th><th>Contrato</th><th>Atendió</th><th>Autorizó</th><th>Detalle</th></tr></thead><tbody>${visibles.slice(0, 500).map(h => `<tr>
+        <td>${esc(h.fechaHora)}<br><span class="mut">${esc(h.usuario)}</span></td>
+        <td><b>${esc(h.accion)}</b><br><span class="mut">${esc(h.seccion)}${h.estadoAnterior !== h.estadoNuevo ? ' · ' + esc(h.estadoAnterior) + ' → ' + esc(h.estadoNuevo) : ''}</span></td>
+        <td>${esc(h.cliente)}<br><span class="mut">${bonita(h.fechaReserva)} ${esc(h.economico || h.unidad)}</span></td>
+        <td>${esc(h.contrato)}</td><td>${esc(h.atendio)}</td><td>${esc(h.autorizo)}</td><td>${esc(h.detalle)}</td></tr>`).join('')}</tbody></table></div>`;
+  };
+  $('#hq').oninput = e => { filtro.hq = e.target.value; pintar(); };
+  $('#hd').onchange = e => { filtro.hdesde = e.target.value; pintar(); };
+  $('#hh').onchange = e => { filtro.hhasta = e.target.value; pintar(); };
+  $('#exportar').onclick = () => {
+    const hoja = XLSX.utils.aoa_to_sheet([COLS.map(c => c[1]), ...visibles.map(h => COLS.map(c => h[c[0]]))]);
+    hoja['!cols'] = COLS.map(() => ({ wch: 18 }));
+    const libro = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(libro, hoja, 'Historico');
+    XLSX.writeFile(libro, 'historico_reservas_' + fechaLocal() + '.xlsx');
+  };
+  pintar();
+}
+
+function pintarConfig(cont, res) {
+  cont.innerHTML = `<div style="display:grid;gap:14px;max-width:620px">
+    <div class="card"><h3 style="margin-top:0">Usuarios con acceso</h3>
+      <table><tbody>${res.usuarios.map(u => `<tr><td>${esc(u)}</td><td style="text-align:right">${u === sesion.usuario ? '<span class="mut">tú</span>' : `<button class="btn sm no" data-borrar="${esc(u)}">Eliminar</button>`}</td></tr>`).join('')}</tbody></table></div>
+    <form class="card" id="alta"><h3 style="margin-top:0">Alta de usuario o cambio de contraseña</h3>
+      <label class="campo">Usuario<input name="u" required autocomplete="off"></label>
+      <label class="campo">Contraseña<input name="c" type="password" required minlength="4" autocomplete="new-password"></label>
+      <button class="btn pri">Guardar usuario</button></form>
+    <form class="card" id="conexion"><h3 style="margin-top:0">Conexión con Google</h3>
+      ${API_URL ? '<p class="mut">Conectado mediante la URL fija del archivo.</p>' : `<label class="campo">URL del script (termina en /exec)<input name="url" value="${esc(leer('api', ''))}" placeholder="https://script.google.com/macros/s/…/exec"></label>
+      <p class="mut">Vacío = modo de prueba. Para que todas las computadoras queden conectadas, pega la URL en la línea <code>API_URL</code> del archivo HTML.</p><button class="btn">Guardar conexión</button>`}</form></div>`;
+  cont.querySelectorAll('[data-borrar]').forEach(b => b.onclick = async () => {
+    if (!confirm('¿Eliminar al usuario ' + b.dataset.borrar + '?')) return;
+    try { await api('borrarUsuario', { usuario: b.dataset.borrar }); mostrar('config'); } catch (e) { toast(e.message); }
+  });
+  $('#alta').onsubmit = async ev => {
+    ev.preventDefault(); const f = ev.target;
+    try {
+      await api('guardarUsuario', { usuario: f.u.value, clave: f.c.value });
+      if (f.u.value.trim().toLowerCase() === 'admin' && f.c.value !== 'admin') sesion.claveInicial = false;
+      toast('Usuario guardado.'); mostrar('config');
+    } catch (e) { toast(e.message); }
+  };
+  $('#conexion').onsubmit = ev => {
+    ev.preventDefault(); const u = ev.target.url.value.trim();
+    if (u && !/^https:\/\/script\.google\.com\/.+\/exec$/.test(u)) return toast('La URL debe empezar con https://script.google.com y terminar en /exec');
+    grabar('api', u); sesion = null; toast('Conexión guardada.'); mostrar('config');
+  };
+}
+
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => mostrar(b.dataset.v));
+$('#refrescar').onclick = () => { if (filasHora !== Infinity) filasHora = 0; mostrar(vista); };
+$('#salir').onclick = cerrarSesion;
+const reloj = () => $('#reloj').textContent = new Date().toLocaleString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+reloj(); setInterval(reloj, 15000);
+// Refresco automático (sin interrumpir si hay un formulario abierto o se está escribiendo)
+setInterval(() => {
+  if ((vista === 'reservas' || vista === 'admin') && !$('#dlg').open && !document.activeElement.matches('input,select,textarea') && (vista === 'reservas' || sesion)) mostrar(vista);
+}, 60000);
+mostrar('reservas');
+</script>
+</body>
+</html>
