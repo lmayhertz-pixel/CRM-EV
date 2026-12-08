@@ -33,6 +33,8 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)
 tr:last-child td{border-bottom:0}
 .tag{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap}
 .Confirmada{background:var(--okbg);color:var(--ok)}.Pendiente{background:var(--penbg);color:var(--pen)}.Cancelada{background:var(--nobg);color:var(--no)}
+.Verde{background:var(--okbg);color:var(--ok)}.Amarillo{background:var(--penbg);color:var(--pen)}.Rojo{background:var(--nobg);color:var(--no)}.Devuelto{background:#e8ebf2;color:var(--mut)}
+.mas{font-size:20px;line-height:1;width:34px;height:34px;padding:0;border-radius:50%}
 .acc{display:flex;gap:6px;flex-wrap:wrap;min-width:150px}
 .aviso{padding:10px 14px;border-radius:10px;background:var(--penbg);color:var(--pen);margin-bottom:12px}
 .aviso.err{background:var(--nobg);color:var(--no)}
@@ -50,6 +52,7 @@ dialog::backdrop{background:#111a2e99}
 <nav>
   <h1>Agenda de Reservaciónes</h1>
   <button data-v="reservas">📅 Reservas de hoy</button>
+  <button data-v="retornos">🔁 Retornos</button>
   <button data-v="historico">🧾 Histórico</button>
   <button data-v="admin">🔒 Admin</button>
   <button data-v="config">⚙️ Configuración</button>
@@ -72,6 +75,8 @@ dialog::backdrop{background:#111a2e99}
 <script>
 /* ====== CONFIGURACIÓN ====== */
 // Pega aquí la URL de tu script de Google (termina en /exec) para que todas las computadoras compartan los datos.
+// Minutos de retraso en amarillo antes de pasar a rojo en Retornos
+const TOLERANCIA_MIN = 60;
 const API_URL = 'https://script.google.com/macros/s/AKfycbyB860Cmazw-Fl4x_OCVjWfyRBxYcJZwYkzPO3U5B6N-hJyA_xVnqVhWR_HsOD-vbM/exec';
 const HOJA_PUBLICADA = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSNItctqCrYULsbt30yNhxSntg3zLRy4AbutgUblsV0jB84U7dWSkLsb-modEwxnDEUkAlpFgo9oTmt/pub?output=xlsx';
 </script>
@@ -168,6 +173,11 @@ function leerReservas(filas, estados) {
     r.contrato = e.contrato != null ? e.contrato : t('contrato');
     r.atendio = e.atendio != null ? e.atendio : t('atendio');
     r.autorizo = e.autorizo != null ? e.autorizo : t('autoriza');
+    r.retorno = e.retornoNuevo || r.retorno;
+    r.horaRetorno = e.horaRetorno || r.hora;
+    r.dias = diasEntre(r.fecha, r.retorno);
+    r.devuelto = e.devuelto || '';
+    try { r.seguimiento = JSON.parse(e.seguimiento || '[]'); } catch (x) { r.seguimiento = []; }
     salida.push(r);
   });
   return salida.sort(function (a, b) { return (a.fecha + a.hora).localeCompare(b.fecha + b.hora); });
@@ -188,11 +198,20 @@ function atender(env, req) {
       atendio: '', autorizo: '', detalle: '' }, d));
   }
   function buscar(id) {
-    return leerReservas(env.filas(), env.getEstados()).filter(function (r) { return r.id === id; })[0];
+    var estados = env.getEstados();
+    var r = leerReservas(env.filas(), estados).filter(function (x) { return x.id === id; })[0];
+    if (r) r.retornoNuevo = (estados[id] || {}).retornoNuevo || '';
+    return r;
+  }
+  /* Vencen hoy, más las atendidas de días anteriores que siguen sin devolverse */
+  function esRetorno(r, hoy) {
+    if (r.estado === 'Cancelada' || !r.retorno) return false;
+    return r.retorno === hoy || (r.retorno < hoy && !!r.atendio && !r.devuelto);
   }
   function guardar(r, seccion, accion, usuario, antes, detalle) {
     env.setEstado(r.id, { estado: r.estado, economico: r.economico, contrato: r.contrato,
-      atendio: r.atendio, autorizo: r.autorizo });
+      atendio: r.atendio, autorizo: r.autorizo, retornoNuevo: r.retornoNuevo || '', horaRetorno: r.horaRetorno,
+      devuelto: r.devuelto, seguimiento: JSON.stringify(r.seguimiento) });
     anotar({ usuario: usuario, seccion: seccion, accion: accion, cliente: r.cliente, fechaReserva: r.fecha,
       unidad: r.unidad, economico: r.economico, estadoAnterior: antes, estadoNuevo: r.estado,
       contrato: r.contrato, atendio: r.atendio, autorizo: r.autorizo, detalle: detalle });
@@ -204,6 +223,35 @@ function atender(env, req) {
     return { ok: true, hoy: hoy,
       reservas: todas.filter(function (r) { return r.fecha === hoy; }),
       totalMes: todas.filter(function (r) { return r.fecha.slice(0, 7) === mes && r.estado !== 'Cancelada'; }).length };
+  }
+  if (req.accion === 'retornos') {
+    var dia = env.hoy();
+    return { ok: true, hoy: dia, reservas: leerReservas(env.filas(), env.getEstados())
+      .filter(function (r) { return esRetorno(r, dia); })
+      .sort(function (a, b) { return (a.retorno + a.horaRetorno).localeCompare(b.retorno + b.horaRetorno); }) };
+  }
+  if (req.accion === 'atendidas') {
+    return { ok: true, reservas: leerReservas(env.filas(), env.getEstados())
+      .filter(function (r) { return !!r.atendio; }).reverse() };
+  }
+  if (req.accion === 'seguimiento') {
+    var s = buscar(req.id);
+    if (!s) return fallo('No se encontró la reserva. Actualiza la página.');
+    if (!esRetorno(s, env.hoy())) return fallo('Esta reserva ya no está en Retornos. Actualiza la página.');
+    var persona = limpio(req.quien, 60), nota = limpio(req.nota, 300), tipo = req.resultado, titulo = 'Seguimiento de retorno';
+    if (!persona) return fallo('Escribe quién da el seguimiento.');
+    if (tipo === 'devuelto') {
+      s.devuelto = env.ahora().slice(0, 16); titulo = 'Vehículo devuelto';
+    } else if (tipo === 'extension') {
+      var nueva = aFecha(req.fecha), h = aHora(req.hora);
+      if (!nueva || !/^\d\d:\d\d$/.test(h) || nueva < env.hoy()) return fallo('Indica la nueva fecha y hora de retorno.');
+      s.retornoNuevo = nueva; s.retorno = nueva; s.horaRetorno = h; titulo = 'Extensión de renta';
+    } else if (!nota) return fallo('Escribe la nota de seguimiento.');
+    var texto = titulo + (tipo === 'extension' ? ' al ' + s.retorno.split('-').reverse().join('/') + ' ' + s.horaRetorno : '') +
+      (nota ? ': ' + nota : '');
+    s.seguimiento = s.seguimiento.concat([{ cuando: env.ahora().slice(0, 16), quien: persona, texto: texto }]).slice(-20);
+    guardar(s, 'Retornos', titulo, persona, s.estado, texto);
+    return { ok: true };
   }
   if (req.accion === 'historial') return { ok: true, historial: env.getHistorial() };
   if (req.accion === 'atender') {
@@ -322,13 +370,15 @@ async function api(accion, extra = {}) {
     const r = await fetch(apiUrl(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req) });
     res = await r.json();
   } else {
-    if (['hoy', 'todas', 'atender', 'cambiar'].includes(accion)) {
+    if (['hoy', 'todas', 'atender', 'cambiar', 'retornos', 'atendidas', 'seguimiento'].includes(accion)) {
       try { await descargarHoja(); }
       catch (e) { if (!filasLocales) throw new Error('No pude leer el Google Sheets (' + e.message + ').'); }
     }
     res = atender(entornoLocal, req);
   }
   if (!res.ok) {
+    if (res.sesion === false && ['retornos', 'atendidas', 'seguimiento'].includes(accion))
+      throw new Error('Falta actualizar el script de Google: pega el código nuevo y publica una Nueva versión.');
     if (res.sesion === false) { cerrarSesion(); }
     throw new Error(res.error);
   }
@@ -351,7 +401,7 @@ function avisos(error) {
   };
 }
 
-const TITULOS = { reservas: 'Reservas de hoy', admin: 'Administración de reservas', historico: 'Histórico de movimientos', config: 'Configuración' };
+const TITULOS = { reservas: 'Reservas de hoy', admin: 'Administración de reservas', retornos: 'Retornos', historico: 'Histórico de reservas atendidas', config: 'Configuración' };
 let turno = 0;
 async function mostrar(v) {
   vista = v; const mio = ++turno;
@@ -363,9 +413,9 @@ async function mostrar(v) {
   if ((v === 'admin' || v === 'config') && !sesion) return pintarLogin(cont);
   cont.innerHTML = '<div class="vacio">Cargando…</div>';
   try {
-    const res = await api({ reservas: 'hoy', admin: 'todas', historico: 'historial', config: 'usuarios' }[v]);
+    const res = await api({ reservas: 'hoy', retornos: 'retornos', admin: 'todas', historico: 'atendidas', config: 'usuarios' }[v]);
     if (mio !== turno) return;
-    ({ reservas: pintarReservas, admin: pintarAdmin, historico: pintarHistorico, config: pintarConfig })[v](cont, res);
+    ({ reservas: pintarReservas, retornos: pintarRetornos, admin: pintarAdmin, historico: pintarHistorico, config: pintarConfig })[v](cont, res);
     $('#sync').textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
   } catch (e) {
     if (mio !== turno) return;
@@ -471,31 +521,94 @@ function abrirDialogo(r, accion) {
 
 const COLS = [['fechaHora','Fecha y hora'],['usuario','Usuario'],['seccion','Sección'],['accion','Acción'],['cliente','Cliente'],['fechaReserva','Fecha reserva'],['unidad','Unidad'],['economico','Económico'],['estadoAnterior','Estado anterior'],['estadoNuevo','Estado nuevo'],['contrato','Contrato'],['atendio','Atendió'],['autorizo','Autorizó'],['detalle','Detalle']];
 
+function semaforo(r) {
+  if (r.devuelto) return { clase: 'Devuelto', texto: 'Devuelto', detalle: r.devuelto.slice(11) };
+  const limite = new Date(r.retorno + 'T' + (/^\d\d:\d\d$/.test(r.horaRetorno) ? r.horaRetorno : '23:59') + ':00');
+  const min = Math.floor((Date.now() - limite) / 60000), a = Math.abs(min);
+  const dur = a >= 1440 ? Math.floor(a / 1440) + ' d ' + Math.floor(a % 1440 / 60) + ' h' : a >= 60 ? Math.floor(a / 60) + ' h ' + (a % 60) + ' min' : a + ' min';
+  if (min <= 0) return { clase: 'Verde', texto: '🟢 En tiempo', detalle: 'Faltan ' + dur };
+  return { clase: min <= TOLERANCIA_MIN ? 'Amarillo' : 'Rojo', texto: min <= TOLERANCIA_MIN ? '🟡 Vencido' : '🔴 Vencido', detalle: 'Hace ' + dur };
+}
+
+function pintarRetornos(cont, res) {
+  datos = res.reservas;
+  const n = c => datos.filter(r => semaforo(r).clase === c).length;
+  cont.innerHTML = '<div class="kpis">' + kpi('🟢 En tiempo', n('Verde')) + kpi(`🟡 Vencidos hasta ${TOLERANCIA_MIN} min`, n('Amarillo')) +
+    kpi(`🔴 Vencidos más de ${TOLERANCIA_MIN} min`, n('Rojo')) + kpi('✔ Devueltos', n('Devuelto')) + '</div>' +
+    (!datos.length ? '<div class="tabla"><div class="vacio">No hay retornos para hoy.</div></div>' :
+    `<div class="tabla"><table><thead><tr><th>Semáforo</th><th>Retorno</th><th>Cliente</th><th>Unidad</th><th>Contrato / Atendió</th><th>Último seguimiento</th><th></th></tr></thead><tbody>${datos.map(r => {
+      const s = semaforo(r), u = r.seguimiento[r.seguimiento.length - 1];
+      return `<tr><td><span class="tag ${s.clase}">${s.texto}</span><br><span class="mut">${s.detalle}</span></td>
+        <td><b>${esc(r.horaRetorno)}</b><br><span class="mut">${bonita(r.retorno)}</span></td>
+        <td><b>${esc(r.cliente)}</b><br><span class="mut">Salió ${bonita(r.fecha)} · ${esc(r.tipo)}</span></td>
+        <td>${esc(r.unidad)}<br><span class="mut">Económico: ${esc(r.economico) || '—'}</span></td>
+        <td>${esc(r.contrato) || '—'}<br><span class="mut">${esc(r.atendio)}</span></td>
+        <td>${u ? esc(u.texto) + '<br><span class="mut">' + esc(u.quien) + ' · ' + esc(u.cuando) + (r.seguimiento.length > 1 ? ' · ' + r.seguimiento.length + ' notas' : '') + '</span>' : '<span class="mut">Sin seguimiento</span>'}</td>
+        <td><button class="btn pri mas" data-seg="${esc(r.id)}" title="Dar seguimiento" aria-label="Dar seguimiento">+</button></td></tr>`;
+    }).join('')}</tbody></table></div>`);
+  cont.querySelectorAll('[data-seg]').forEach(b => b.onclick = () => abrirSeguimiento(datos.find(r => r.id === b.dataset.seg)));
+}
+
+function abrirSeguimiento(r) {
+  const d = $('#dlg');
+  d.innerHTML = `<form><h3 style="margin:0">Seguimiento de retorno</h3>
+    <p class="mut">${esc(r.cliente)} · ${esc(r.unidad)} · retorno ${bonita(r.retorno)} ${esc(r.horaRetorno)}</p>
+    ${r.seguimiento.length ? '<div class="card" style="max-height:130px;overflow:auto;margin-bottom:10px">' + r.seguimiento.slice().reverse().map(x => `<div>${esc(x.texto)}<br><span class="mut">${esc(x.quien)} · ${esc(x.cuando)}</span></div>`).join('') + '</div>' : ''}
+    <label class="campo">Resultado<select name="resultado">
+      <option value="nota">Solo seguimiento (llamada, mensaje…)</option>
+      ${r.devuelto ? '' : '<option value="extension">Extendió la renta</option><option value="devuelto">Vehículo devuelto</option>'}</select></label>
+    <div id="ext" hidden><label class="campo">Nueva fecha de retorno<input type="date" name="fecha" min="${fechaLocal()}"></label>
+      <label class="campo">Nueva hora<input type="time" name="hora" value="${esc(r.horaRetorno)}"></label></div>
+    <label class="campo">Nota<textarea name="nota" rows="2" maxlength="300"></textarea></label>
+    <label class="campo">Quién da seguimiento *<input name="quien" required maxlength="60"></label>
+    <div class="bar" style="justify-content:flex-end;margin:0"><button type="button" class="btn" id="cerrar">Volver</button><button class="btn pri" id="enviar">Guardar</button></div></form>`;
+  $('#cerrar').onclick = () => d.close();
+  d.querySelector('[name=resultado]').onchange = e => $('#ext').hidden = e.target.value !== 'extension';
+  d.querySelector('form').onsubmit = async ev => {
+    ev.preventDefault(); $('#enviar').disabled = true;
+    try {
+      await api('seguimiento', { id: r.id, ...Object.fromEntries(new FormData(ev.target)) });
+      d.close(); toast('Seguimiento guardado.'); mostrar(vista);
+    } catch (e) { toast(e.message); $('#enviar').disabled = false; }
+  };
+  d.showModal();
+}
+
+const COLS_RES = [['fecha','Fecha'],['hora','Hora'],['cliente','Cliente'],['ejecutivo','Ejecutivo'],['tipo','Tipo de reserva'],['unidad','Unidad'],['economico','Económico'],['tarifa','Tarifa'],['cobertura','Cobertura'],['retorno','Retorno'],['estado','Estado'],['contrato','Contrato'],['atendio','Atendió'],['autorizo','Autorizó'],['devuelto','Devuelto']];
+
+function descargar(cols, filas, nombre) {
+  const hoja = XLSX.utils.aoa_to_sheet([cols.map(c => c[1]), ...filas.map(f => cols.map(c => f[c[0]]))]);
+  hoja['!cols'] = cols.map(() => ({ wch: 18 }));
+  const libro = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(libro, hoja, nombre);
+  XLSX.writeFile(libro, nombre.toLowerCase() + '_' + fechaLocal() + '.xlsx');
+}
+
 function pintarHistorico(cont, res) {
   let visibles = [];
   cont.innerHTML = `<div class="bar">
       <input id="hq" placeholder="Buscar cliente, contrato, quién autorizó o atendió…" value="${esc(filtro.hq)}" style="flex:1;min-width:220px">
       <label>Del <input type="date" id="hd" value="${filtro.hdesde}"></label><label>al <input type="date" id="hh" value="${filtro.hhasta}"></label>
-      <button class="btn pri" id="exportar">⬇ Descargar Excel</button></div><div id="res"></div>`;
+      <button class="btn pri" id="exportar">⬇ Descargar Excel</button>
+      <button class="btn" id="bitacora" title="Registro de cada cambio realizado">Bitácora de cambios</button></div><div id="res"></div>`;
   const pintar = () => {
     const q = norm(filtro.hq);
-    visibles = res.historial.filter(h => (!q || norm(COLS.map(c => h[c[0]]).join(' ')).includes(q)) &&
-      (!filtro.hdesde || h.fechaHora.slice(0, 10) >= filtro.hdesde) && (!filtro.hhasta || h.fechaHora.slice(0, 10) <= filtro.hhasta));
-    $('#res').innerHTML = !visibles.length ? '<div class="tabla"><div class="vacio">Sin movimientos.</div></div>' :
-      `<div class="tabla"><table><thead><tr><th>Cuándo</th><th>Movimiento</th><th>Cliente</th><th>Contrato</th><th>Atendió</th><th>Autorizó</th><th>Detalle</th></tr></thead><tbody>${visibles.slice(0, 500).map(h => `<tr>
-        <td>${esc(h.fechaHora)}<br><span class="mut">${esc(h.usuario)}</span></td>
-        <td><b>${esc(h.accion)}</b><br><span class="mut">${esc(h.seccion)}${h.estadoAnterior !== h.estadoNuevo ? ' · ' + esc(h.estadoAnterior) + ' → ' + esc(h.estadoNuevo) : ''}</span></td>
-        <td>${esc(h.cliente)}<br><span class="mut">${bonita(h.fechaReserva)} ${esc(h.economico || h.unidad)}</span></td>
-        <td>${esc(h.contrato)}</td><td>${esc(h.atendio)}</td><td>${esc(h.autorizo)}</td><td>${esc(h.detalle)}</td></tr>`).join('')}</tbody></table></div>`;
+    visibles = res.reservas.filter(r => (!q || norm(COLS_RES.map(c => r[c[0]]).join(' ')).includes(q)) &&
+      (!filtro.hdesde || r.fecha >= filtro.hdesde) && (!filtro.hhasta || r.fecha <= filtro.hhasta));
+    $('#res').innerHTML = `<p class="mut">${visibles.length} reserva(s) atendida(s)</p>` + (!visibles.length ? '<div class="tabla"><div class="vacio">Aún no hay reservas atendidas con ese filtro.</div></div>' :
+      `<div class="tabla"><table><thead><tr><th>Fecha</th><th>Cliente</th><th>Unidad</th><th>Retorno</th><th>Estado</th><th>Contrato</th><th>Atendió</th><th>Autorizó</th></tr></thead><tbody>${visibles.slice(0, 500).map(r => `<tr>
+        <td>${bonita(r.fecha)}<br><span class="mut">${esc(r.hora)}</span></td>
+        <td><b>${esc(r.cliente)}</b><br><span class="mut">${esc(r.tipo)}</span></td>
+        <td>${esc(r.unidad)}<br><span class="mut">Económico: ${esc(r.economico) || '—'}</span></td>
+        <td>${bonita(r.retorno)}<br><span class="mut">${r.devuelto ? '✔ Devuelto' : ''}</span></td>
+        <td><span class="tag ${r.estado}">${r.estado}</span></td>
+        <td>${esc(r.contrato) || '—'}</td><td>${esc(r.atendio)}</td><td>${esc(r.autorizo) || '—'}</td></tr>`).join('')}</tbody></table></div>`);
   };
   $('#hq').oninput = e => { filtro.hq = e.target.value; pintar(); };
   $('#hd').onchange = e => { filtro.hdesde = e.target.value; pintar(); };
   $('#hh').onchange = e => { filtro.hhasta = e.target.value; pintar(); };
-  $('#exportar').onclick = () => {
-    const hoja = XLSX.utils.aoa_to_sheet([COLS.map(c => c[1]), ...visibles.map(h => COLS.map(c => h[c[0]]))]);
-    hoja['!cols'] = COLS.map(() => ({ wch: 18 }));
-    const libro = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(libro, hoja, 'Historico');
-    XLSX.writeFile(libro, 'historico_reservas_' + fechaLocal() + '.xlsx');
+  $('#exportar').onclick = () => descargar(COLS_RES, visibles, 'Reservas_atendidas');
+  $('#bitacora').onclick = async () => {
+    try { descargar(COLS, (await api('historial')).historial, 'Bitacora'); } catch (e) { toast(e.message); }
   };
   pintar();
 }
@@ -537,9 +650,10 @@ const reloj = () => $('#reloj').textContent = new Date().toLocaleString('es-MX',
 reloj(); setInterval(reloj, 15000);
 // Refresco automático (sin interrumpir si hay un formulario abierto o se está escribiendo)
 setInterval(() => {
-  if ((vista === 'reservas' || vista === 'admin') && !$('#dlg').open && !document.activeElement.matches('input,select,textarea') && (vista === 'reservas' || sesion)) mostrar(vista);
+  if (['reservas', 'retornos', 'admin'].includes(vista) && !$('#dlg').open && !document.activeElement.matches('input,select,textarea') && (vista !== 'admin' || sesion)) mostrar(vista);
 }, 60000);
 mostrar('reservas');
 </script>
 </body>
 </html>
+
